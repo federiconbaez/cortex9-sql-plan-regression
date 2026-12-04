@@ -1,0 +1,61 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  guards:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: identidad y formato de commits
+        if: github.event_name == 'pull_request'
+        run: scripts/check-commits.sh "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
+      - name: sin licencia ni marcadores pendientes
+        run: |
+          if ls LICENSE* NOTICE* COPYING* 2>/dev/null; then echo "::error::archivo de licencia"; exit 1; fi
+          if grep -rnE '(TODO|FIXME|XXX|unimplemented!|todo!\()' --exclude-dir=.git --exclude-dir=target --exclude-dir=.venv --exclude=ci.yml .; then echo "::error::marcador pendiente"; exit 1; fi
+
+  go:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: shop
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/shop?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.15.0
+      - name: lint (gofmt, vet, hexagonal)
+        run: make lint
+      - name: tests (con -race)
+        run: make test
+      - name: demo de aceptación
+        run: make demo
+      - name: instalación en un comando
+        run: GOBIN="$RUNNER_TEMP/inst" go install ./cmd/... && ls "$RUNNER_TEMP/inst"
